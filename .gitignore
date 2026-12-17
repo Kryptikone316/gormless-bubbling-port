@@ -1,0 +1,14 @@
+/build-*/
+/package/
+/work/
+__pycache__/
+# game files are never part of the source repository
+/gamedata/
+*.exe
+*.zip
+*.mid
+*.wav
+# player data and logs from test runs
+/save/
+/config.txt
+log*.txt

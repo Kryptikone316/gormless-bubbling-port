@@ -1,0 +1,9 @@
+# Gormless Bubbling: settings. The SELECT menu changes these (and rewrites this file).
+# Delete the file to get the normal settings back.
+
+# original (4:3, as the game was drawn) or stretched (fills the wide screen)
+screen = original
+
+# volume of the music and of the sound effects, 0 to 100
+music = 90
+sound = 100

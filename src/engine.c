@@ -359,16 +359,30 @@ static void run_code_for(GAction* a, const char* src, int applies, Inst* self, I
 static double arg_num(GAction* a, int k, Inst* self, Inst* other) { Val v = run_expr_arg(a, k, self, other); double d = vnum(v); vfree(v); return d; }
 static int rnd(double v);
 static double point_dir(double dx, double dy) { double d = atan2(-dy, dx) / DEG2RAD; return d < 0 ? d + 360 : d; }
+/* speed/direction and hspeed/vspeed, kept in step the way the original runner does it: a value within 0.0001 of a whole number
+ * becomes that number, a stopped instance has direction 0, and setting a value to what it already is changes nothing. The game
+ * relies on this: a bubble fired left stops at exactly 0, turns to direction 0 and then rises gently, not fast. */
+static double snap(double v) { double r = floor(v + 0.5); return fabs(v - r) < 0.0001 ? r : v; }
+void motion_from_cart(Inst* i) {
+    double h = i->hspeed, v = i->vspeed, d;
+    if (h == 0) d = v > 0 ? 270 : v < 0 ? 90 : 0;
+    else { d = atan2(-v, h) / DEG2RAD; if (d < 0) d += 360; }
+    d = snap(d); if (d >= 360) d -= 360;
+    i->direction = d; i->speed = snap(sqrt(h * h + v * v));
+}
+void motion_from_polar(Inst* i) {
+    i->hspeed = snap(i->speed * cos(i->direction * DEG2RAD));
+    i->vspeed = snap(-i->speed * sin(i->direction * DEG2RAD));
+}
 static void set_polar(Inst* i, double speed, double dir) {
+    dir = fmod(dir, 360); if (dir < 0) dir += 360;
     i->speed = speed; i->direction = dir;
-    i->hspeed = speed * cos(dir * DEG2RAD); i->vspeed = -speed * sin(dir * DEG2RAD);
-    if (fabs(i->hspeed) < 1e-9) i->hspeed = 0;
-    if (fabs(i->vspeed) < 1e-9) i->vspeed = 0;
+    motion_from_polar(i);
 }
 static void set_cart(Inst* i, double h, double v) {
+    if (h == i->hspeed && v == i->vspeed) return;
     i->hspeed = h; i->vspeed = v;
-    i->speed = sqrt(h * h + v * v);
-    if (h != 0 || v != 0) i->direction = point_dir(h, v);
+    motion_from_cart(i);
 }
 static Inst* coll_obj_at(Inst* self, double x, double y, int all) { return all ? coll_obj(self, x, y, -3) : coll_solid(self, x, y); }
 
@@ -437,6 +451,162 @@ static int question(GAction* a, Inst* t, Inst* other) {
     }
 }
 
+/* ------------------------------------------------------------------ port changes to the game */
+/* The one place where the port does not do what the original does. Enemies get stuck in the original:
+ *  - a walking enemy that starts on, or drops onto, a turn-round barrier turns every step and never gets off it
+ *  - an enemy bubbled close to a platform can come out inside it and stay there
+ *  - a walker can end up pushing against a wall, and a flyer can flip for ever beside one (its two pictures differ in width)
+ *  - in level 10 player 1 appears two pixels inside a platform, hanging in the air and unable to walk right
+ * Here a walker turns only when it is heading into the barrier, an enemy that stays inside a platform is moved out, and one
+ * that gets nowhere for two seconds steps clear, hops, turns round and may pass barriers for a second. A player inside a
+ * platform is moved out too.
+ *
+ * Three other faults of the original are put right: a rock thrower bubbled in mid-throw came back as a spear thrower; with
+ * two rock throwers both threw the way the first one faced; and the hurry-up ghost stayed, its clock still running, when
+ * the player it was after died. */
+static int o_barrier = -1, o_platform = -1, o_player1 = -1, o_player2 = -1;
+static unsigned char* enemy_obj;          /* 1 = bubbled or between forms, 2 = up and about */
+static int o_thrower = -1, o_timer = -1, o_bubble[2] = {-1, -1}, o_rockbubble[2] = {-1, -1}, o_ghost[2] = {-1, -1}, o_dying[2] = {-1, -1};
+static void find_objects(void) {
+    static const struct { const char* name; int* obj; } want[] = { {"kiviheitto", &o_thrower}, {"las_ja_plyyt", &o_timer}, {"ply1ammus", &o_bubble[0]},
+        {"ply2ammus", &o_bubble[1]}, {"kivipuple", &o_rockbubble[0]}, {"kivipuple2", &o_rockbubble[1]}, {"hurri", &o_ghost[0]}, {"hurri2", &o_ghost[1]},
+        {"ply1kuol", &o_dying[0]}, {"ply2kuol", &o_dying[1]} };
+    int o, k;
+    for (o = 0; o < W.g->nobj; o++) for (k = 0; k < (int)(sizeof want / sizeof *want); k++)
+        if (W.g->obj[o].name && !strncmp(W.g->obj[o].name, "obj_", 4) && !strcmp(W.g->obj[o].name + 4, want[k].name)) *want[k].obj = o;
+}
+/* The rock thrower's own events, corrected as loaded: a bubble makes a rock bubble (10 pixels up, as for the walking rock
+ * man), and the test for which way to throw looks at this thrower's picture and not at the first thrower's. */
+static void fix_rock_thrower(void) {
+    int e, k, p;
+    if (o_thrower < 0) return;
+    for (e = 0; e < W.g->obj[o_thrower].nev; e++) {
+        GEvent* ev = &W.g->obj[o_thrower].ev[e];
+        for (k = 0; k < ev->al.n; k++) {
+            GAction* a = &ev->al.a[k];
+            char* s;
+            if (a->id == A_IF) while ((s = strstr(a->arg[0], "obj_kiviheitto."))) memmove(s, s + 15, strlen(s + 15) + 1);
+            for (p = 0; p < 2; p++) if (a->id == A_CREATE && ev->type == 4 && ev->num == o_bubble[p] && o_rockbubble[p] >= 0) {
+                char n[16];
+                snprintf(n, sizeof n, "%d", o_rockbubble[p]);
+                free(a->arg[0]); a->arg[0] = strdup(n);
+                free(a->arg[2]); a->arg[2] = strdup("-10");
+            }
+        }
+    }
+}
+int port_is_enemy(int obj) { return obj_exists(obj) && enemy_obj && enemy_obj[obj]; }
+static void build_port_changes(void) {
+    static const char* const names[] = { "karmes", "karmespupple2", "karmespupple", "karmpuhkee", "karmpuhkee2", "lentis", "lentisviha", "lentispupple", "lentispuhkee", "lentispupple2",
+        "lentispuhkee2", "keihaskav", "keihasviha", "keihasheitto", "keihasheittoviha", "keihaspuple", "keihaspuhkee", "keihaspuhkee2", "kissa", "kissaviha", "kissapuhkee", "kissapuple",
+        "kissapuhkee2", "kissapallo2", "kivikav", "kiviheitto", "kivipuhkee", "kivipuple", "kivipuple2", "kivipuhkee2" };
+    int o, k;
+    find_objects();
+    fix_rock_thrower();
+    enemy_obj = calloc((size_t)W.g->nobj + 1, 1);
+    for (o = 0; o < W.g->nobj; o++) {
+        const char* n = W.g->obj[o].name;
+        if (!n || strncmp(n, "obj_", 4)) continue;
+        if (!strcmp(n + 4, "este")) o_barrier = o;
+        if (!strcmp(n + 4, "plokki")) o_platform = o;
+        if (!strcmp(n + 4, "ply1")) o_player1 = o;
+        if (!strcmp(n + 4, "ply2")) o_player2 = o;
+        for (k = 0; k < (int)(sizeof names / sizeof *names); k++) if (!strcmp(n + 4, names[k])) enemy_obj[o] = strstr(n, "puple") || strstr(n, "pupple") || strstr(n, "puhkee") || strstr(n, "pallo") ? 1 : 2;
+    }
+}
+static int moving_away(Inst* i, Inst* b) {
+    return inst_bbox(i) && inst_bbox(b) && ((b->bbl + b->bbr) - (i->bbl + i->bbr)) * i->hspeed < 0;
+}
+static int clear_at(Inst* i, double x, double y, int side) {      /* inside the room, no platform there or `side` pixels beside */
+    double l = i->bbl + (x - i->x), r = i->bbr + (x - i->x), t = i->bbt + (y - i->y), b = i->bbb + (y - i->y);
+    if (l < 0 || r >= W.room_w || t < 0 || b >= W.room_h || coll_obj(i, x, y, o_platform)) return 0;
+    return !side || (!coll_obj(i, x - side, y, o_platform) && !coll_obj(i, x + side, y, o_platform));
+}
+static void put_at(Inst* i, double x, double y) { if (x != i->x || y != i->y) { i->x = i->xprev = x; i->y = i->yprev = y; inst_touch(i); } }
+/* to the nearest clear place: straight down, up, right or left first, then anywhere around */
+static void move_out(Inst* i, int side) {
+    static const int ax[4] = { 0, 0, 1, -1 }, ay[4] = { 1, -1, 0, 0 };
+    int d, k, x, y, best = 0;
+    double bx = i->x, by = i->y;
+    if (!inst_bbox(i)) return;
+    for (d = 0; d <= 64; d++) for (k = 0; k < 4; k++) if (clear_at(i, i->x + ax[k] * d, i->y + ay[k] * d, side)) { put_at(i, i->x + ax[k] * d, i->y + ay[k] * d); return; }
+    for (y = -160; y <= 160; y += 4) for (x = -160; x <= 160; x += 4) if ((!best || x * x + y * y < best) && clear_at(i, i->x + x, i->y + y, side)) { best = x * x + y * y; bx = i->x + x; by = i->y + y; }
+    put_at(i, bx, by);
+}
+typedef struct { int id, n; unsigned pass_until, seen; double x, y; } Headway;
+static Headway headway[1024];
+static Headway* headway_of(Inst* i) {
+    Headway *h, *spare = NULL;
+    int k;
+    for (k = 0; k < 16; k++) {                      /* its own slot, or one whose enemy has gone */
+        h = &headway[(i->id + k) & 1023];
+        if (h->id == i->id) { h->seen = W.tick; return h; }
+        if (!spare && (!h->id || W.tick - h->seen > 1)) spare = h;
+    }
+    h = spare ? spare : &headway[i->id & 1023];
+    h->id = i->id; h->n = 0; h->pass_until = 0; h->seen = W.tick; h->x = i->x; h->y = i->y;
+    return h;
+}
+static int may_pass_barriers(Inst* i) { return W.tick < headway_of(i)->pass_until; }
+static int no_headway(Inst* i) {                    /* has been trying to move for two seconds without getting anywhere */
+    Headway* h = headway_of(i);
+    if (fabs(i->x - h->x) > 3 || fabs(i->y - h->y) > 3 || (i->hspeed == 0 && i->vspeed == 0)) { h->n = 0; h->x = i->x; h->y = i->y; return 0; }
+    if (++h->n < 50) return 0;
+    h->n = 0; h->pass_until = W.tick + 25;          /* a gap narrower than one step has a barrier on the way out */
+    return 1;
+}
+static void free_stuck(void) {
+    int k;
+    if (o_platform < 0) return;
+    for (k = 0; k < W.ninst; k++) {
+        Inst* i = W.inst[k];
+        if (i->dead || (!enemy_obj[i->obj] && i->obj != o_player1 && i->obj != o_player2)) continue;
+        if (!coll_obj(i, i->x, i->y, o_platform)) i->stuck = 0;
+        else if (++i->stuck >= 5) { move_out(i, 0); i->stuck = 0; }
+        if (enemy_obj[i->obj] == 2 && no_headway(i)) {
+            move_out(i, 10);
+            if (inst_bbox(i) && clear_at(i, i->x, i->y - 8, 0)) put_at(i, i->x, i->y - 8);      /* off a corner it is caught on */
+            set_cart(i, -i->hspeed, i->vspeed);
+        }
+    }
+}
+
+/* A death sends away the ghost that was after that player and starts that ghost's clock again (4250 steps, as when the level
+ * starts). "Hurry Up!" is kept set for 750 steps before the next ghost that is still further off than that, so that with two
+ * players, whose clocks come apart, each ghost is warned of. */
+static Inst* hurry_timer(void) {
+    int k;
+    for (k = 0; k < W.ninst; k++) if (!W.inst[k]->dead && W.inst[k]->obj == o_timer) return W.inst[k];
+    return NULL;
+}
+static void set_warning(Inst* timer) {
+    int k, next = 0;
+    for (k = 0; k < 2; k++) if (timer->alarm[k] > 750 && (!next || timer->alarm[k] < next)) next = timer->alarm[k];
+    timer->alarm[2] = next ? next - 750 : -1;
+}
+static void reset_hurry(int p) {
+    Inst* timer = hurry_timer();
+    Val v = global_get(sym_intern(p ? "ply2lives" : "ply1lives"));
+    double lives = vnum(v);
+    int k;
+    vfree(v);
+    for (k = 0; k < W.ninst; k++) if (!W.inst[k]->dead && W.inst[k]->obj == o_ghost[p]) inst_destroy(W.inst[k]);
+    if (!timer) return;
+    timer->alarm[p] = lives >= 1 ? 4250 : -1;
+    set_warning(timer);
+}
+static void watch_deaths(void) {
+    Inst* timer;
+    int k, p;
+    for (k = 0; k < W.ninst; k++) {
+        Inst* i = W.inst[k];
+        if (i->dead || i->stuck == 255) continue;
+        for (p = 0; p < 2; p++) if (i->obj == o_dying[p]) { i->stuck = 255; reset_hurry(p); }      /* each death once */
+    }
+    timer = hurry_timer();
+    if (timer && timer->alarm[2] <= 0) set_warning(timer);          /* after one warning, the next */
+}
+
 /* one action applied to the instance t */
 static void act_on(GAction* a, Inst* t, Inst* other) {
     double x, y, v;
@@ -474,7 +644,9 @@ static void act_on(GAction* a, Inst* t, Inst* other) {
         if (a->relative) { x += t->x; y += t->y; }
         t->x = x; t->y = y; inst_touch(t);
         return;
-    case A_REVERSE_X: set_cart(t, -t->hspeed, t->vspeed); return;
+    case A_REVERSE_X:
+        if (other && other->obj == o_barrier && (moving_away(t, other) || may_pass_barriers(t))) return;      /* port change, see above */
+        set_cart(t, -t->hspeed, t->vspeed); return;
     case A_BOUNCE: bounce(t, arg_num(a, 1, t, other) >= 0.5); return;
     case A_MOVE_CONTACT: {
         double dir = arg_num(a, 0, t, other), maxd = arg_num(a, 1, t, other), dx, dy;
@@ -764,7 +936,7 @@ static void apply_motion(Inst* i) {
     if (i->gravity != 0) {
         i->hspeed += i->gravity * cos(i->gdir * DEG2RAD);
         i->vspeed -= i->gravity * sin(i->gdir * DEG2RAD);
-        { double h = i->hspeed, v = i->vspeed; i->speed = sqrt(h * h + v * v); if (h != 0 || v != 0) { double d = atan2(-v, h) / DEG2RAD; if (d < 0) d += 360; i->direction = d; } }
+        motion_from_cart(i);
     }
     if (i->hspeed != 0 || i->vspeed != 0) { i->x += i->hspeed; i->y += i->vspeed; inst_touch(i); }
 }
@@ -812,39 +984,59 @@ static void mouse_events(Inst* i) {
         if (fire) run_event_actions(ev, i, NULL);
     }
 }
-static Inst** cbuf; static int cbuf_cap;
-static void collision_with(Inst* i, GEvent* ev, Inst* o) {
-    if (o->solid) {                                    /* back to the position before the move, then the event */
-        i->x = i->xprev; i->y = i->yprev; inst_touch(i);
-        run_event_actions(ev, i, o);
-        if (i->dead) return;
-        if (i->hspeed != 0 || i->vspeed != 0) {          /* then it moves on unless that would be inside a solid */
-            i->x += i->hspeed; i->y += i->vspeed; inst_touch(i);
-            if (coll_solid(i, i->x, i->y)) { i->x = i->xprev; i->y = i->yprev; inst_touch(i); }
-        }
-    } else run_event_actions(ev, i, o);
+/* Collisions, as the original runner does them. It works through every (object, object it has a collision event with) pair, not
+ * instance by instance. When either side is solid BOTH instances go back to where they were before moving, the events run, both
+ * then move on by their speeds, and if they still overlap both go back again. So a rising bubble that meets a player is put back
+ * too, and never creeps into them. */
+typedef struct { int a, b; GEvent *ab, *ba; } Pair;
+static Pair* pairs; static int npair;
+static GEvent* find_event(int obj, int type, int num);
+static GEvent* coll_event(int a, int b) {           /* a's event for touching b, or for touching a parent of b */
+    int d;
+    for (d = 0; b >= 0 && b < W.g->nobj && W.g->obj[b].name && d < 32; d++, b = W.g->obj[b].parent) { GEvent* e = find_event(a, 4, b); if (e) return e; }
+    return NULL;
 }
-static void collision_events(Inst* i) {
-    ObjEv* e = &oev[i->obj];
-    int k;
-    for (k = 0; k < e->n && !i->dead; k++) {
-        GEvent* ev = e->ev[k];
-        int j, nc, n0;
-        if (ev->type != 4) continue;
-        if (cbuf_cap < W.ninst + 64) { cbuf_cap = W.ninst + 256; cbuf = realloc(cbuf, (size_t)cbuf_cap * sizeof(Inst*)); }
-        n0 = W.ninst;
-        nc = obj_collect(ev->num, cbuf);           /* only the instances of the object collided with (and its descendants), in creation order */
-        for (j = 0; j < nc && !i->dead; j++) {
-            Inst* o = cbuf[j];
-            if (o == i || o->dead || !obj_is_a(o->obj, ev->num)) continue;
-            if (!insts_collide(i, o)) continue;
-            collision_with(i, ev, o);
+static void build_pairs(void) {
+    int a, b, cap = 0;
+    npair = 0;
+    for (a = 0; a < W.g->nobj; a++) {
+        if (!W.g->obj[a].name || !(oev[a].mask & (1u << 4))) continue;
+        for (b = 0; b < W.g->nobj; b++) {
+            GEvent* e = W.g->obj[b].name ? coll_event(a, b) : NULL;
+            if (!e) continue;
+            if (npair == cap) { cap = cap ? cap * 2 : 64; pairs = realloc(pairs, (size_t)cap * sizeof(Pair)); }
+            pairs[npair].a = a; pairs[npair].b = b; pairs[npair].ab = e; pairs[npair].ba = coll_event(b, a); npair++;
         }
-        for (j = n0; j < W.ninst && !i->dead; j++) {      /* instances the events created meanwhile are met too */
-            Inst* o = W.inst[j];
-            if (o == i || o->dead || !obj_is_a(o->obj, ev->num)) continue;
-            if (!insts_collide(i, o)) continue;
-            collision_with(i, ev, o);
+    }
+}
+static void step_back(Inst* i) { if (i->x != i->xprev || i->y != i->yprev) { i->x = i->xprev; i->y = i->yprev; inst_touch(i); } }
+static void step_on(Inst* i) { if (i->hspeed != 0 || i->vspeed != 0) { i->x += i->hspeed; i->y += i->vspeed; inst_touch(i); } }
+static void collision_pass(void) {
+    static Inst** la; static Inst** lb; static int capa, capb;
+    int p, k, j, na, nb;
+    for (p = 0; p < npair; p++) {
+        Pair* q = &pairs[p];
+        na = nby[q->a];
+        if (!na || !nby[q->b]) continue;
+        if (na > capa) { capa = na + 64; la = realloc(la, (size_t)capa * sizeof *la); }
+        memcpy(la, byobj[q->a], (size_t)na * sizeof *la);       /* a copy: the events may create instances */
+        for (k = 0; k < na; k++) {
+            Inst* i = la[k];
+            if (i->dead) continue;
+            nb = nby[q->b];
+            if (nb > capb) { capb = nb + 64; lb = realloc(lb, (size_t)capb * sizeof *lb); }
+            memcpy(lb, byobj[q->b], (size_t)nb * sizeof *lb);
+            for (j = 0; j < nb && !i->dead; j++) {
+                Inst* o = lb[j];
+                if (o == i || o->dead || !insts_collide(i, o)) continue;
+                if (i->solid || o->solid) { step_back(i); step_back(o); }
+                run_event_actions(q->ab, i, o);
+                if (q->ba) run_event_actions(q->ba, o, i);
+                if (i->solid || o->solid) {
+                    step_on(i); step_on(o);
+                    if (insts_collide(i, o)) { step_back(i); step_back(o); }
+                }
+            }
         }
     }
 }
@@ -905,14 +1097,12 @@ void engine_step(void) {
         apply_motion(i);
     }
     /* collisions, boundary events */
-    for (k = 0; k < W.ninst; k++) {
-        Inst* i = SI(k);
-        if (i->dead) continue;
-        if (oev[i->obj].mask & (1u << 4)) collision_events(i);
-        if (!i->dead && (oev[i->obj].mask & (1u << 7))) other_events(i);
-    }
+    collision_pass();
+    for (k = 0; k < W.ninst; k++) { Inst* i = SI(k); if (!i->dead && (oev[i->obj].mask & (1u << 7))) other_events(i); }
     /* end step */
     for (k = 0; k < W.ninst; k++) { Inst* i = SI(k); if (!i->dead && (oev[i->obj].mask & (1u << 3))) run_event(i, 3, 2, NULL); }
+    free_stuck();
+    watch_deaths();
     for (k = 0; k < W.ninst; k++) { Inst* i = SI(k); if (!i->dead) animate(i); }
     memset(W.key_pressed, 0, sizeof W.key_pressed); memset(W.key_released, 0, sizeof W.key_released);
     memset(W.mb_pressed, 0, sizeof W.mb_pressed); memset(W.mb_released, 0, sizeof W.mb_released);
@@ -1052,7 +1242,7 @@ void engine_init(GGame* g) {
     for (k = 0; k < MAX_BGS; k++) { W.back[k].index = -1; W.back[k].alpha = 1; W.back[k].blend = 0xffffff; }
     sym_intern("x");
     gml_set_resolvers(res_const, res_script, res_builtin);
-    build_event_tables();
+    build_event_tables(); build_pairs(); build_port_changes();
     W.room_first = g->nroomorder ? g->roomorder[0] : 0;
     W.room_last = g->nroomorder ? g->roomorder[g->nroomorder - 1] : 0;
 }

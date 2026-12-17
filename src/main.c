@@ -18,6 +18,21 @@ static unsigned g_prev, g_mask;      /* g_mask: buttons held at a change of scre
 static int g_sel = 0, g_menu_room;   /* the title screen: which of its buttons is chosen */
 static double g_sel_x, g_sel_y;
 static int g_unlock_at, g_unlock_banner;      /* the hidden level selector: how far into the sequence; ticks left to say it is open */
+/* The port's "High scores" button on the title screen (the original shows its table only when a game ends). Room coordinates. */
+#define SCORES_X 400
+#define SCORES_Y 456
+#define SCORES_W 240
+static int g_open_scores;
+static int on_title(void) { return W.g->nroomorder > 0 && W.room == W.g->roomorder[0]; }
+/* the help and credits panels open where the button is */
+static int title_panel_open(void) {
+    int k;
+    for (k = 0; k < W.ninst; k++) {
+        const char* n = W.inst[k]->dead ? NULL : W.g->obj[W.inst[k]->obj].name;
+        if (n && (!strcmp(n, "obj_menuapua") || !strcmp(n, "obj_menucredits"))) return 1;
+    }
+    return 0;
+}
 
 static void apply_config(void) { snd_set_volume(CFG.music, CFG.effects); r_set_mode(CFG.stretched); }
 static void log_err(const char* m) {          /* each different message once: one of them (the HUD while a player is dying) would repeat every frame */
@@ -58,8 +73,9 @@ static void unlock_input(unsigned down) {
     for (k = 0; k < W.g->nsound; k++) if (W.g->sound[k].name && !strcmp(W.g->sound[k].name, "snd_bonuspop")) snd_play(k, 0);
 }
 
-/* The title screen is worked with the mouse: the d-pad goes from button to button and A clicks the chosen one. */
-static void menu_input(double* xs, double* ys, int n, unsigned held, unsigned down, unsigned up) {
+/* The title screen is worked with the mouse: the d-pad goes from button to button and A clicks the chosen one. The port's own
+ * button is the one after the game's (`own`, or -1): the mouse is nowhere while it is chosen. */
+static void menu_input(double* xs, double* ys, int n, int own, unsigned held, unsigned down, unsigned up) {
     int k, pick = -1, dx = 0, dy = 0;
     double best = 1e30;
     if (g_sel >= n) g_sel = 0;
@@ -72,6 +88,11 @@ static void menu_input(double* xs, double* ys, int n, unsigned held, unsigned do
     }
     if (pick >= 0) g_sel = pick;
     g_sel_x = xs[g_sel]; g_sel_y = ys[g_sel];
+    if (g_sel == own) {
+        W.mouse_x = W.mouse_y = -1000;
+        if (down & (B_A | B_START)) g_open_scores = 1;
+        return;
+    }
     W.mouse_x = (int)g_sel_x; W.mouse_y = (int)g_sel_y;
     W.mb_down[1] = (held & (B_A | B_START)) != 0;
     W.mb_pressed[1] = (down & (B_A | B_START)) != 0;
@@ -92,9 +113,15 @@ static void input_update(int* want_menu) {
     W.mb_down[1] = 0;
     if (b & B_SELECT) { g_unlock_at = 0; if (!sel_down) { sel_down = 1; sel_other = 0; } if (b & ~B_SELECT) sel_other = 1; return; }     /* SELECT alone, on release: the port menu */
     if (sel_down) { sel_down = 0; if (!sel_other) *want_menu = 1; }
-    n = engine_clickables(xs, ys, 32);
+    n = engine_clickables(xs, ys, 31);
     g_menu_room = n > 0;
-    if (n > 0) { unlock_input(down); menu_input(xs, ys, n, b, down, up); return; }
+    if (n > 0) {
+        int own = -1;
+        if (on_title()) { own = n; xs[n] = SCORES_X; ys[n] = SCORES_Y; n++; }
+        unlock_input(down);
+        menu_input(xs, ys, n, own, b, down, up);
+        return;
+    }
     g_sel = 0;
     g_unlock_at = 0;
     W.mouse_x = W.mouse_y = -1000;
@@ -114,17 +141,39 @@ static void input_update(int* want_menu) {
 
 #ifdef GB_TEST
 #include "engine.h"
+#include <math.h>
+Inst* coll_solid(Inst* self, double x, double y);
 static int obj_named(const char* n) { int k; for (k = 0; k < W.g->nobj; k++) if (W.g->obj[k].name && !strcmp(W.g->obj[k].name, n)) return k; return -1; }
 static Inst* first_of(int obj) { int k; for (k = 0; k < W.ninst; k++) if (!W.inst[k]->dead && W.inst[k]->obj == obj) return W.inst[k]; return NULL; }
-/* test hooks: GB_LURE=tick puts a snake just right of player 1; GB_PURGE=tick removes every enemy; GB_LOG=1 prints player and enemy state */
-static int is_enemy(int obj) {           /* everything the level controller waits for */
-    static const char* const names[] = { "karmes", "karmespupple2", "karmespupple", "karmpuhkee", "karmpuhkee2", "lentis", "lentisviha", "lentispupple", "lentispuhkee", "lentispupple2",
-        "lentispuhkee2", "keihaskav", "keihasviha", "keihasheitto", "keihasheittoviha", "keihaspuple", "keihaspuhkee", "keihaspuhkee2", "kissa", "kissaviha", "kissapuhkee", "kissapuple",
-        "kissapuhkee2", "kissapallo2", "kivikav", "kiviheitto", "kivipuhkee", "kivipuple", "kivipuple2", "kivipuhkee2" };
-    int k;
-    const char* n = W.g->obj[obj].name;
-    for (k = 0; k < (int)(sizeof names / sizeof *names); k++) if (n && !strncmp(n, "obj_", 4) && !strcmp(n + 4, names[k])) return 1;
-    return 0;
+/* test hooks: GB_LURE=tick puts a snake just right of player 1; GB_PURGE=tick removes every enemy; GB_CALM=tick also removes
+ * the level-clear check; GB_ONBUBBLE=tick drops player 1 onto its bubble; GB_LOG=1 and GB_TRACE=1 print state */
+/* GB_AUDIT=N: the player is removed, every enemy is bubbled every N ticks (so all go through the float-up and break-out cycle),
+ * and any enemy that stays inside a wall, leaves the room or stops moving is reported once */
+static void audit(int every) {
+    static struct { int id; float x, y; int still, wall; char told; } a[4096];
+    int k, n = W.ninst, bub = obj_named("obj_ply1ammus");
+    if (W.tick == 8) for (k = 0; k < n; k++) if (W.inst[k]->obj == obj_named("obj_ply1") || W.inst[k]->obj == obj_named("obj_ply2")) inst_destroy(W.inst[k]);
+    for (k = 0; k < n; k++) {
+        Inst* i = W.inst[k];
+        const char* nm;
+        int j;
+        if (i->dead || !port_is_enemy(i->obj)) continue;
+        nm = W.g->obj[i->obj].name;
+        if (strstr(nm, "pupple") || strstr(nm, "puple") || strstr(nm, "puhkee") || strstr(nm, "pallo")) continue;
+        if (every && W.tick % (unsigned)every == 0) { inst_create(bub, i->x, i->y, 1); continue; }
+        for (j = 0; j < 4096 && a[j].id && a[j].id != i->id; j++) {}
+        if (j == 4096) continue;
+        if (!a[j].id) { a[j].id = i->id; a[j].x = (float)i->x; a[j].y = (float)i->y; }
+        a[j].still = fabs(i->x - a[j].x) < 3 && fabs(i->y - a[j].y) < 3 ? a[j].still + 1 : 0;
+        if (!a[j].still) { a[j].x = (float)i->x; a[j].y = (float)i->y; }
+        a[j].wall = coll_solid(i, i->x, i->y) ? a[j].wall + 1 : 0;
+        if (a[j].told || W.tick < 20) continue;
+        if (a[j].still > 150 || a[j].wall > 40 || i->x < -20 || i->x > W.room_w || i->y < -20 || i->y > W.room_h) {
+            a[j].told = 1;
+            fprintf(stderr, "AUDIT room %d t%u %s %.0f,%.0f%s%s%s\n", W.room, W.tick, nm + 4, i->x, i->y, a[j].still > 150 ? " STILL" : "", a[j].wall > 40 ? " IN-WALL" : "",
+                    i->x < -20 || i->x > W.room_w || i->y < -20 || i->y > W.room_h ? " OUTSIDE" : "");
+        }
+    }
 }
 static void test_hooks(void) {
     const char* s;
@@ -138,7 +187,20 @@ static void test_hooks(void) {
         Inst *p = first_of(obj_named("obj_ply1")), *b = first_of(obj_named("obj_karmespupple"));
         if (p && b) { b->x = p->x; b->y = p->y; inst_touch(b); fprintf(stderr, "pop at %.0f,%.0f\n", p->x, p->y); } else fprintf(stderr, "no bubble to pop\n");
     }
-    if (((s = getenv("GB_PURGE_EVERY")) && W.tick % (unsigned)atoi(s) == 0) || ((s = getenv("GB_PURGE")) && W.tick == (unsigned)atoi(s))) for (k = 0; k < W.ninst; k++) if (is_enemy(W.inst[k]->obj)) inst_destroy(W.inst[k]);
+    if (((s = getenv("GB_PURGE_EVERY")) && W.tick % (unsigned)atoi(s) == 0) || ((s = getenv("GB_PURGE")) && W.tick == (unsigned)atoi(s))) for (k = 0; k < W.ninst; k++) if (port_is_enemy(W.inst[k]->obj)) inst_destroy(W.inst[k]);
+    if ((s = getenv("GB_AUDIT"))) audit(atoi(s));
+    if ((s = getenv("GB_CALM")) && W.tick == (unsigned)atoi(s)) for (k = 0; k < W.ninst; k++)      /* no enemies, and no level-clear check */
+        if (port_is_enemy(W.inst[k]->obj) || W.inst[k]->obj == ai) inst_destroy(W.inst[k]);
+    if ((s = getenv("GB_ONBUBBLE")) && W.tick == (unsigned)atoi(s)) {       /* player 1 dropped from just above its bubble */
+        Inst *p = first_of(obj_named("obj_ply1")), *b = first_of(obj_named("obj_ply1ammus"));
+        if (p && b) { p->x = b->x; p->y = b->y - 48; p->hspeed = p->vspeed = p->speed = 0; inst_touch(p); fprintf(stderr, "drop at %.0f,%.0f\n", p->x, p->y); } else fprintf(stderr, "no bubble to land on\n");
+    }
+    if (getenv("GB_TRACE")) {
+        Inst *p = first_of(obj_named("obj_ply1")), *b = first_of(obj_named("obj_ply1ammus"));
+        if (p) fprintf(stderr, "t%u p %.2f,%.2f v %.2f dir %.0f", W.tick, p->x, p->y, p->vspeed, p->direction);
+        if (b) fprintf(stderr, " | bubble %.2f,%.2f h %.2f v %.2f", b->x, b->y, b->hspeed, b->vspeed);
+        fputc('\n', stderr);
+    }
     if (getenv("GB_LOG") && W.tick % 10 == 0) {
         int n = 0;
         Inst* p = first_of(obj_named("obj_ply1"));
@@ -161,6 +223,20 @@ static void draw_marker(void) {
         if (aj > w - 1 || x < 0 || y < 0 || x >= SCR_W || y >= SCR_H) continue;
         fb[y * SCR_W + x] = (aj >= w - 2 || i < 1) ? 0x0000 : 0xFFE0;
     }
+}
+
+static void draw_scores_button(void) {
+    static int sprite = -2;
+    static const char* const label = "High scores";
+    int k, sx, sy, x, y;
+    if (title_panel_open()) return;
+    if (sprite == -2) for (sprite = -1, k = 0; k < W.g->nsprite; k++) if (W.g->sprite[k].name && !strcmp(W.g->sprite[k].name, "spr_plyys1")) sprite = k;
+    r_blank_button(sprite, SCORES_X, SCORES_Y, SCORES_W);
+    r_room_to_screen(SCORES_X, SCORES_Y, &sx, &sy);
+    x = sx - ui_text_w(label, 1) / 2; y = sy - 8;
+    for (k = 0; k < 12; k++) ui_text(x + k % 4 - 1, y + k / 4 - 1, label, 1, 0xD6B6);           /* the pale rim of the game's lettering, */
+    ui_text(x, y, label, 1, 0x39C0);
+    ui_text(x + 1, y, label, 1, 0x39C0);                                                         /* and its heavy dark strokes */
 }
 
 int main(int argc, char** argv) {
@@ -208,6 +284,11 @@ int main(int argc, char** argv) {
             if (r == UI_LEVEL) { W.goto_room = g->roomorder[ui_level]; engine_process_room_change(); }
             g_mask = plat_buttons(); g_prev = 0;
         }
+        if (g_open_scores) {
+            g_open_scores = 0;
+            ui_highscores(0);
+            g_mask = plat_buttons(); g_prev = 0;
+        }
         t0 = plat_now_ms();
         engine_step();
 #ifdef GB_TEST
@@ -232,6 +313,7 @@ int main(int argc, char** argv) {
             r_draw_world();
             if (g_menu_room) {
                 const char* hint = g_unlock_banner > 0 ? "Level select unlocked: press SELECT" : "SELECT: port menu and handheld controls";
+                if (on_title()) draw_scores_button();
                 draw_marker();                              /* the game's own help button lists the PC keys */
                 ui_text((SCR_W - ui_text_w(hint, 1)) / 2 + 1, SCR_H - 19, hint, 1, 0x0000);
                 ui_text((SCR_W - ui_text_w(hint, 1)) / 2, SCR_H - 20, hint, 1, 0xFFFF);

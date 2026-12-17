@@ -13,6 +13,7 @@ typedef struct { int key; Val v; } VarSlot;          /* key = symbol + 1; 0 = em
 typedef struct Inst {
     int id, obj;
     uint8_t dead, created, visible, solid, persistent, mouse_in;
+    uint8_t stuck;                                    /* ticks an enemy has been inside a platform; sits in padding, so saves keep their layout */
     int depth;
     double x, y, xprev, yprev, xstart, ystart;
     double hspeed, vspeed, speed, direction, gravity, gdir, friction;
@@ -65,6 +66,9 @@ Inst* inst_by_id(int id);
 int obj_is_a(int obj, int ancestor);                 /* obj == ancestor or a descendant of it */
 int obj_exists(int obj);
 void inst_dirty(Inst* i);
+int port_is_enemy(int obj);                          /* the enemies and their bubbled forms */
+void motion_from_cart(Inst* i);                      /* speed and direction from hspeed and vspeed */
+void motion_from_polar(Inst* i);                     /* and the other way round */
 void inst_touch(Inst* i);                            /* position, size, mask or solidity changed for real: invalidates the spatial grids */
 Val inst_var_get(Inst* i, int sym, int* found);
 void inst_var_set(Inst* i, int sym, Val v);

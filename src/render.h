@@ -6,6 +6,7 @@
 void r_set_mode(int stretched);
 void r_draw_world(void);                                             /* the whole picture of the current step, into the frame buffer */
 void r_sprite(int sprite, double frame, double x, double y);         /* room coordinates, the sprite's origin at (x, y) */
+void r_blank_button(int sprite, double x, double y, int w);          /* a button with no words, made from a lettered one: centre and width in room coordinates */
 void r_font(int size, int color);                                    /* the font and colour of r_text (colour as in the game: 0xBBGGRR) */
 void r_text(double x, double y, const char* s);                      /* room coordinates, top left */
 void r_room_to_screen(double x, double y, int* sx, int* sy);

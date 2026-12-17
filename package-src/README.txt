@@ -19,6 +19,17 @@ HOW TO PLAY
   Blow a bubble at an enemy to trap it, then touch the bubble to burst it. Wait too long and the enemy
   gets out, angrier than before. You can jump on top of your own bubbles. Clear a screen to move on.
 
+DIFFERENCES FROM THE ORIGINAL
+  Some faults that got in the way of play are put right:
+  - enemies no longer get stuck jittering in place, or inside a platform after breaking out of a bubble
+  - player 1 no longer starts one level caught on a platform
+  - rock throwers stay rock throwers after a bubble, and each one throws the way it faces
+  - losing a life sends the hurry-up ghost away and starts its clock again
+
+HIGH SCORES
+  The title screen has a "High scores" button (d-pad down from the round buttons). On the table,
+  SELECT erases the scores, after asking.
+
 CONTROLS, ONE PLAYER
   D-pad left/right .... walk
   D-pad up or A ....... jump

@@ -183,6 +183,44 @@ void r_sprite(int sprite, double frame, double x, double y) {
     blit(f->sc, f->scw, f->sch, ofx + sround((x - sp->ox) * zx), ofy + sround((y - sp->oy) * zy));
 }
 
+/* The port's one added button looks like the game's own: the two ends of a lettered button, with the plain strip inside the
+ * left end repeated (turned round each time, so that the grain does not streak) to make up the width. */
+void r_blank_button(int sprite, double x, double y, int w) {
+    static uint8_t* sc;
+    static int made_w, scw, sch;
+    static double made_zx;
+    GFrame* f;
+    int sx, sy;
+    if (sprite < 0 || sprite >= W.g->nsprite || W.g->sprite[sprite].nf <= 0) return;
+    f = &W.g->sprite[sprite].f[0];
+    if (!sc || made_w != w || made_zx != zx) {
+        enum { END = 32, FROM = 20, SPAN = 12 };          /* columns: each end, and the plain strip */
+        const uint8_t* px;
+        uint8_t* art;
+        int col, row;
+        if (w < 2 * END || f->w < 2 * END || !(px = frame_pixels(f))) return;
+        art = malloc((size_t)w * f->h * 4);
+        if (!art) return;
+        for (col = 0; col < w; col++) {
+            int from = col, m = (col - END) % (2 * SPAN);
+            if (col >= w - END) from = f->w - (w - col);
+            else if (col >= END) from = FROM + (m < SPAN ? SPAN - 1 - m : m - SPAN);
+            for (row = 0; row < f->h; row++) memcpy(art + ((size_t)row * w + col) * 4, px + ((size_t)row * f->w + from) * 4, 4);
+        }
+        frame_release(f);
+        free(sc);
+        scw = sround(w * zx); sch = sround(f->h * zy);
+        sc = shrink(art, w, f->h, scw, sch);
+        free(art);
+        if (!sc) return;
+        sharpen(sc, scw, sch, 0);
+        made_w = w; made_zx = zx;
+    }
+    r_room_to_screen(x, y, &sx, &sy);
+    fb = plat_fb();
+    blit(sc, scw, sch, sx - scw / 2, sy - sch / 2);
+}
+
 /* ------------------------------------------------------------------ text */
 void r_font(int size, int color) {
     font_scale = size >= 24 ? 2 : 1;

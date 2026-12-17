@@ -41,19 +41,6 @@ Val vtostr(Val v) {
 }
 
 /* ------------------------------------------------------------------ built-in variables */
-static void sync_polar(Inst* i) {                       /* hspeed/vspeed -> speed/direction */
-    double h = i->hspeed, v = i->vspeed;
-    i->speed = sqrt(h * h + v * v);
-    if (h != 0 || v != 0) {
-        double d = atan2(-v, h) / DEG2RAD;
-        if (d < 0) d += 360;
-        i->direction = d;
-    }
-}
-static void sync_cart(Inst* i) {                        /* speed/direction -> hspeed/vspeed */
-    i->hspeed = i->speed * cos(i->direction * DEG2RAD);
-    i->vspeed = -i->speed * sin(i->direction * DEG2RAD);
-}
 static GSprite* spr_of(int idx) { return idx >= 0 && idx < W.g->nsprite && W.g->sprite[idx].name ? &W.g->sprite[idx] : NULL; }
 int inst_bbox(Inst* i);       /* engine.c: fills bbl..bbb */
 
@@ -187,10 +174,10 @@ void bvar_set(Inst* i, int bv, int idx, Val v) {
     case BV_yprevious: i->yprev = d; break;
     case BV_xstart: i->xstart = d; break;
     case BV_ystart: i->ystart = d; break;
-    case BV_hspeed: i->hspeed = d; sync_polar(i); break;
-    case BV_vspeed: i->vspeed = d; sync_polar(i); break;
-    case BV_speed: i->speed = d; sync_cart(i); break;
-    case BV_direction: i->direction = d; sync_cart(i); break;
+    case BV_hspeed: if (d != i->hspeed) { i->hspeed = d; motion_from_cart(i); } break;
+    case BV_vspeed: if (d != i->vspeed) { i->vspeed = d; motion_from_cart(i); } break;
+    case BV_speed: if (d != i->speed) { i->speed = d; motion_from_polar(i); } break;
+    case BV_direction: if (d != i->direction) { d = fmod(d, 360); if (d < 0) d += 360; i->direction = d; motion_from_polar(i); } break;
     case BV_gravity: i->gravity = d; break;
     case BV_gravity_direction: i->gdir = d; break;
     case BV_friction: i->friction = d; break;

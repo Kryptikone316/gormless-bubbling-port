@@ -17,6 +17,20 @@ music.
 - A high-score table with name entry.
 - The MIDI tunes are played with a small General MIDI SoundFont.
 
+## Differences from the original
+The runtime follows the original's behaviour, except where the original gets in the way of play. In the original
+a walker that starts on, or drops onto, a turn-round barrier turns every step and never leaves it, and an enemy bubbled
+near a platform can break out inside it. Here a walker turns only when heading into a barrier, an enemy left inside a
+platform is moved out, and one that gets nowhere for two seconds is freed and turned round. A player caught inside a
+platform (level 10 starts that way) is moved out too.
+
+Also corrected: a rock thrower bubbled in mid-throw stays a rock man instead of returning as a spear thrower; each rock
+thrower throws the way it faces; and losing a life sends the hurry-up ghost away and restarts its clock. See "port changes
+to the game" in `src/engine.c`.
+
+Added: a "High scores" button on the title screen (the original shows the table only when a game ends), and SELECT on the
+table erases the scores after asking.
+
 ## Layout
 - `src/`: the runtime. `gmload.c` reads the game, `engine.c` runs it, `render.c` draws, `snd.c` plays, `main.c` maps the
   pad to the game's keys and mouse, `ui.c` holds the port's own screens, `plat_sdl.c` is the device and desktop layer.

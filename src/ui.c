@@ -162,7 +162,7 @@ static void scores_save(const Score* t) {
 }
 void ui_highscores(int score) {
     Score t[NSCORES];
-    int pick[NAMELEN] = {0}, pos = 0, at = -1, i, k, done = 0;
+    int pick[NAMELEN] = {0}, pos = 0, at = -1, i, k, done = 0, erase = 0;
     unsigned prev;
     scores_load(t);
     if (score > 0) for (k = 0; k < NSCORES; k++) if (score > t[k].score) {
@@ -195,7 +195,11 @@ void ui_highscores(int score) {
                 scores_save(t); at = -1;
                 continue;
             }
-        } else if (dn & (B_A | B_B | B_START)) done = 1;
+        } else if (erase) {                                                  /* asked: only A erases */
+            if (dn & B_A) { memset(t, 0, sizeof t); scores_save(t); erase = 0; }
+            else if (dn & (B_B | B_START | B_SELECT)) erase = 0;
+        } else if (dn & B_SELECT) erase = 1;                                 /* not a button of the game, so not pressed by accident */
+        else if (dn & (B_A | B_B | B_START)) done = 1;
         clear_screen();
         centered(16, "High scores", 2, 0xffe0);
         for (k = 0; k < NSCORES; k++) {
@@ -216,7 +220,11 @@ void ui_highscores(int score) {
             if (t[k].score > 0 || k == at) snprintf(num, sizeof num, "%d", t[k].score); else num[0] = 0;
             ui_text(470 - ui_text_w(num, 1), y, num, 1, c);
         }
-        centered(SCR_H - 24, at >= 0 ? "Up/down letter   A next   START done" : "A to continue", 1, 0xffe0);
+        if (erase) {
+            box(150, 130, 340, 90, 0x0008, 0xC618);
+            centered(146, "Erase all high scores?", 2, 0xffff);
+            centered(186, "A  Yes          B  No", 1, 0x87f0);
+        } else centered(SCR_H - 24, at >= 0 ? "Up/down letter   A next   START done" : "A to continue      SELECT erase scores", 1, 0xffe0);
         plat_present();
     }
     if (at >= 0) { for (k = 0; k < NAMELEN; k++) t[at].name[k] = letters[pick[k]]; scores_save(t); }

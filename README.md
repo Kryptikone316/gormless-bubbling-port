@@ -1,7 +1,7 @@
 # gormless-bubbling-port
 
-*Gormless Bubbling* (eBullient Software, 2004, freeware) on the Datafrog SF3500 and the other TreeFrogUI handhelds. An
-unofficial, fan-made port: it is not made, checked or endorsed by the game's makers.
+*Gormless Bubbling* (eBullient Software, 2004, freeware) on the Datafrog SF3500 running TreeFrogUI (tested on that device only).
+An unofficial, fan-made port: it is not made, checked or endorsed by the game's makers.
 
 **No game files are in this repository or in the package.** The port reads the player's own copy of the original download,
 `gormlessbubbling.zip` from <https://www.caiman.us/scripts/fw/f1343.html> (or the `Gormless Bubbling.exe` inside it).
